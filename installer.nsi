@@ -3,7 +3,7 @@ Unicode true
 !include "x64.nsh"
 
 !define APP_NAME "NetStealth"
-!define APP_VERSION "1.1.1"
+!define APP_VERSION "1.2.0"
 ; makensis on Windows needs backslashes in File paths; cross-builds on Linux need forward slashes.
 !ifdef NSIS_WIN32_MAKENSIS
   !define APP_PUBLISH "bin\Release\net8.0-windows\win-x64\publish"
