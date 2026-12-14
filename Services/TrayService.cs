@@ -12,7 +12,7 @@ public sealed class TrayService : IDisposable
     {
         _window = window;
         var menu = new Forms.ContextMenuStrip();
-        menu.Items.Add("Toggle Offline Mode", null, (_, _) => _window.Dispatcher.InvokeAsync(() => _window.ToggleNetworkFromTray()));
+        menu.Items.Add("Toggle hidden network status", null, (_, _) => _window.Dispatcher.InvokeAsync(() => _window.ToggleNetworkFromTray()));
         menu.Items.Add("Get everything back to normal", null, (_, _) => _window.Dispatcher.InvokeAsync(() => _window.EmergencyResetFromTray()));
         menu.Items.Add(new Forms.ToolStripSeparator());
         menu.Items.Add("Open NetStealth", null, (_, _) => _window.Dispatcher.Invoke(() => { _window.Show(); _window.WindowState = WindowState.Normal; _window.Activate(); }));

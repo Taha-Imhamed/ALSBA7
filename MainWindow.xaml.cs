@@ -43,9 +43,9 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         _settings = _store.Load();
         DataContext = this;
         foreach (var domain in _settings.AllowedDomains.Distinct(StringComparer.OrdinalIgnoreCase)) AllowedDomains.Add(domain);
-        NetworkStateText = _settings.HideNetworkEnabled ? "ON" : "OFF";
-        StatusText = _settings.HideNetworkEnabled ? "Offline Mode Active" : "Online";
-        if (_settings.HideNetworkEnabled) Loaded += async (_, _) => await ReassertOfflineModeAsync();
+        NetworkStateText = _settings.HideNetworkEnabled ? "HIDDEN" : "VISIBLE";
+        StatusText = _settings.HideNetworkEnabled ? "Network status hidden" : "Online";
+        if (_settings.HideNetworkEnabled) Loaded += async (_, _) => await ReassertHiddenStatusAsync();
         RefreshApps_Click(this, new RoutedEventArgs());
     }
 
@@ -78,68 +78,59 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private async void NetworkToggle_Click(object sender, RoutedEventArgs e) => await SetNetworkMaskAsync(!HideNetworkEnabled);
 
-    // Adapter and firewall changes spawn PowerShell/netsh and take several seconds, so they run
-    // off the UI thread. _settings is only touched on the UI thread.
+    // The switch only changes what Windows reports (taskbar icon / "No internet"). Real traffic keeps
+    // flowing; per-app firewall rules are what actually cut an app off.
+    // Registry and adapter work is slow, so it runs off the UI thread. _settings stays on the UI thread.
     private async Task SetNetworkMaskAsync(bool enabled)
     {
         if (_networkBusy) { NetworkToggle.IsChecked = HideNetworkEnabled; return; }
         _networkBusy = true;
         NetworkToggle.IsEnabled = false;
         NetworkStateText = "WORKING…";
-        StatusText = enabled ? "Going offline…" : "Reconnecting…";
+        StatusText = enabled ? "Hiding network status…" : "Restoring network status…";
         string? warning = null;
         try
         {
             if (enabled)
             {
-                var adapterIds = await Task.Run(_adapters.GetEnabledAdapterGuids);
-                // Persist first so a crash mid-switch can still be undone on next launch.
-                _settings.OriginalAdapterGuids = adapterIds.Select(id => id.ToString("D")).ToList();
+                // Capture the originals once and persist them before changing anything, so a crash
+                // mid-switch can still be undone on next launch.
+                if (!_settings.IndicatorSnapshotCaptured)
+                {
+                    _settings.IndicatorOriginalValues = await Task.Run(_network.CaptureIndicatorValues);
+                    _settings.IndicatorSnapshotCaptured = true;
+                }
                 _settings.HideNetworkEnabled = true;
                 _store.Save(_settings);
                 try
                 {
-                    // The firewall rules are the actual lock. A stubborn adapter is only a warning.
-                    warning = await Task.Run(() =>
+                    await Task.Run(() =>
                     {
-                        _firewall.EnableGlobalOffline();
-                        return _adapters.Disable(adapterIds);
+                        _network.HideIndicator();
+                        _adapters.RefreshConnectivityStatus();
                     });
                 }
                 catch
                 {
-                    await Task.Run(() =>
-                    {
-                        try { _firewall.RemoveGlobalOffline(); } catch { }
-                        try { _adapters.Restore(adapterIds); } catch { }
-                    });
+                    var originals = _settings.IndicatorOriginalValues;
+                    await Task.Run(() => { try { _network.RestoreIndicator(originals); } catch { } });
                     _settings.HideNetworkEnabled = false;
-                    _settings.OriginalAdapterGuids.Clear();
+                    _settings.IndicatorSnapshotCaptured = false;
+                    _settings.IndicatorOriginalValues = [];
                     _store.Save(_settings);
                     throw;
                 }
-                if (warning is not null) warning = "Traffic is blocked by the firewall, but some adapters could not be disabled:\n\n" + warning;
             }
             else
             {
-                var adapterIds = ParseAdapterGuids(_settings.OriginalAdapterGuids);
-                var snapshot = ToSnapshot();
-                // Every step runs even if an earlier one fails, so one error cannot leave the PC stuck offline.
-                var (adaptersRestored, errors) = await Task.Run(() =>
-                {
-                    var problems = new List<string>();
-                    var restored = true;
-                    try { _firewall.RemoveGlobalOffline(); } catch (Exception ex) { problems.Add(ex.Message); }
-                    try { _adapters.Restore(adapterIds); } catch (Exception ex) { restored = false; problems.Add(ex.Message); }
-                    // Restore any saved hosts backup and captured registry value from older versions.
-                    try { _network.Disable(snapshot); } catch (Exception ex) { problems.Add(ex.Message); }
-                    return (restored, problems);
-                });
+                var (adaptersRestored, errors) = await UndoNetworkChangesAsync();
                 _settings.HideNetworkEnabled = false;
                 _settings.RegistrySnapshotCaptured = false;
+                _settings.IndicatorSnapshotCaptured = false;
+                _settings.IndicatorOriginalValues = [];
                 // Keep the list if re-enabling failed so "Get everything back to normal" can retry.
                 if (adaptersRestored) _settings.OriginalAdapterGuids.Clear();
-                if (errors.Count > 0) warning = "Offline Mode was switched off, but with issues:\n\n" + string.Join("\n", errors);
+                if (errors.Count > 0) warning = "Network status was restored, but with issues:\n\n" + string.Join("\n", errors);
             }
             _store.Save(_settings);
         }
@@ -156,10 +147,34 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         if (warning is not null) MessageBox.Show(this, warning, "Network status", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
+    // Puts Windows back to its original state. Also undoes the real offline lock (global firewall rules,
+    // disabled adapters, hosts edits) that older builds applied. Every step runs even if one fails.
+    private Task<(bool AdaptersRestored, List<string> Errors)> UndoNetworkChangesAsync()
+    {
+        var adapterIds = ParseAdapterGuids(_settings.OriginalAdapterGuids);
+        var legacySnapshot = ToSnapshot();
+        var indicatorCaptured = _settings.IndicatorSnapshotCaptured;
+        var indicatorOriginals = _settings.IndicatorOriginalValues;
+        return Task.Run(() =>
+        {
+            var problems = new List<string>();
+            var restored = true;
+            try { _firewall.RemoveGlobalOffline(); } catch (Exception ex) { problems.Add(ex.Message); }
+            try { _adapters.Restore(adapterIds); } catch (Exception ex) { restored = false; problems.Add(ex.Message); }
+            try { _network.Disable(legacySnapshot); } catch (Exception ex) { problems.Add(ex.Message); }
+            if (indicatorCaptured)
+            {
+                try { _network.RestoreIndicator(indicatorOriginals); } catch (Exception ex) { problems.Add(ex.Message); }
+                try { _adapters.RefreshConnectivityStatus(); } catch (Exception ex) { problems.Add(ex.Message); }
+            }
+            return (restored, problems);
+        });
+    }
+
     private void UpdateNetworkUi()
     {
-        NetworkStateText = HideNetworkEnabled ? "OFFLINE" : "ONLINE";
-        StatusText = HideNetworkEnabled ? "Offline Mode Active" : "Online";
+        NetworkStateText = HideNetworkEnabled ? "HIDDEN" : "VISIBLE";
+        StatusText = HideNetworkEnabled ? "Network status hidden" : "Online";
         OnPropertyChanged(nameof(HideNetworkEnabled));
         OnPropertyChanged(nameof(StatusDot));
         // A click sets IsChecked locally and drops the one-way binding, so set it explicitly.
@@ -168,28 +183,35 @@ public partial class MainWindow : Window, INotifyPropertyChanged
 
     private static List<Guid> ParseAdapterGuids(IEnumerable<string> values) => values.Select(value => Guid.TryParse(value, out var id) ? id : Guid.Empty).Where(id => id != Guid.Empty).Distinct().ToList();
 
-    private async Task ReassertOfflineModeAsync()
+    // Runs at startup when the switch was left on. Config written by an older build means the PC is
+    // really offline (firewall + disabled adapters): undo that, then apply the status-only mode.
+    private async Task ReassertHiddenStatusAsync()
     {
         if (_networkBusy) return;
         _networkBusy = true;
         NetworkToggle.IsEnabled = false;
         try
         {
-            var saved = ParseAdapterGuids(_settings.OriginalAdapterGuids);
-            var currentlyEnabled = await Task.Run(() =>
+            var migrating = !_settings.IndicatorSnapshotCaptured;
+            if (migrating)
             {
-                _firewall.EnableGlobalOffline();
-                return _adapters.GetEnabledAdapterGuids();
+                var (adaptersRestored, _) = await UndoNetworkChangesAsync();
+                _settings.RegistrySnapshotCaptured = false;
+                if (adaptersRestored) _settings.OriginalAdapterGuids.Clear();
+                _settings.IndicatorOriginalValues = await Task.Run(_network.CaptureIndicatorValues);
+                _settings.IndicatorSnapshotCaptured = true;
+                _store.Save(_settings);
+            }
+            await Task.Run(() =>
+            {
+                _network.HideIndicator();
+                if (migrating) _adapters.RefreshConnectivityStatus();
             });
-            var combined = saved.Concat(currentlyEnabled).Distinct().ToList();
-            _settings.OriginalAdapterGuids = combined.Select(id => id.ToString("D")).ToList();
-            _store.Save(_settings);
-            await Task.Run(() => _adapters.Disable(combined));
         }
         catch (Exception ex)
         {
-            StatusText = "Offline Mode — check status";
-            MessageBox.Show(this, "The saved offline lock could not be fully reapplied. Firewall blocking may still be active. Check adapters and use Get everything back to normal to recover.\n\n" + ex.Message, "Offline mode recovery", MessageBoxButton.OK, MessageBoxImage.Warning);
+            StatusText = "Network status — check";
+            MessageBox.Show(this, "The hidden network status could not be reapplied. Use Get everything back to normal to recover.\n\n" + ex.Message, "Network status", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
         finally
         {
@@ -307,7 +329,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
     private void ConfirmEmergencyReset()
     {
         var result = MessageBox.Show(this,
-            "Are you sure you want to get everything back to normal?\n\nYes will re-enable only network adapters that were enabled before Offline Mode, remove NetStealth firewall rules, restore the saved original hosts/registry settings, stop the local proxy, and clear NetStealth settings. If a legacy hosts backup exists, it replaces the current hosts file; edits made after that backup will be discarded. Unrelated firewall rules will not be removed.",
+            "Are you sure you want to get everything back to normal?\n\nYes will show the real network status again, unblock every app blocked by NetStealth, stop the local proxy, and clear NetStealth settings. Changes left by older versions (disabled adapters, a saved hosts file backup) are also undone; a restored hosts backup discards edits made after it. Unrelated firewall rules will not be removed.",
             "Get everything back to normal?", MessageBoxButton.YesNo, MessageBoxImage.Warning);
         if (result == MessageBoxResult.Yes) EmergencyReset();
     }
@@ -322,19 +344,10 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         try
         {
             await _proxy.StopAsync();
-            var adapterIds = ParseAdapterGuids(_settings.OriginalAdapterGuids);
-            var snapshot = ToSnapshot();
             var blocked = _settings.BlockedAppPaths.ToList();
-            // Run every step even if one fails; firewall rules go first so traffic is unblocked regardless.
-            var errors = await Task.Run(() =>
-            {
-                var problems = new List<string>();
-                try { _firewall.RemoveGlobalOffline(); } catch (Exception ex) { problems.Add(ex.Message); }
-                try { _firewall.RemoveKnown(blocked); } catch (Exception ex) { problems.Add(ex.Message); }
-                try { _adapters.Restore(adapterIds); } catch (Exception ex) { problems.Add(ex.Message); }
-                try { _network.Disable(snapshot); } catch (Exception ex) { problems.Add(ex.Message); }
-                return problems;
-            });
+            // Run every step even if one fails.
+            var (_, errors) = await UndoNetworkChangesAsync();
+            try { await Task.Run(() => _firewall.RemoveKnown(blocked)); } catch (Exception ex) { errors.Add(ex.Message); }
             _settings = new AppSettings();
             _store.Delete();
             AllowedDomains.Clear();
@@ -344,7 +357,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (errors.Count > 0)
                 MessageBox.Show(this, "Reset finished with issues:\n\n" + string.Join("\n", errors) + "\n\nIf an adapter is still off, enable it in Windows Network Connections (ncpa.cpl).", "Reset", MessageBoxButton.OK, MessageBoxImage.Warning);
             else
-                MessageBox.Show(this, "Network adapters and NetStealth changes were restored. Unrelated firewall rules were not removed.", "Everything back to normal", MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageBox.Show(this, "Network status and NetStealth changes were restored. Unrelated firewall rules were not removed.", "Everything back to normal", MessageBoxButton.OK, MessageBoxImage.Information);
         }
         catch (Exception ex) { MessageBox.Show(this, "Reset encountered an issue: " + ex.Message, "Reset", MessageBoxButton.OK, MessageBoxImage.Error); }
         finally

@@ -13,6 +13,52 @@ public sealed class NetworkMaskService
     private static string HostsPath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"drivers\etc\hosts");
     private static string BackupPath => HostsPath + ".netstealth.bak";
 
+    private const string PolicyPath = @"SOFTWARE\Policies\Microsoft\Windows\NetworkConnectivityStatusIndicator";
+
+    // Windows decides "Internet" vs "No internet" with active probes (a web/DNS test) and passive
+    // polling (watching real traffic). With both off it reports no internet while traffic still flows.
+    private static readonly (string Id, string KeyPath, string ValueName, int HiddenValue)[] IndicatorValues =
+    [
+        ("EnableActiveProbing", RegistryPath, "EnableActiveProbing", 0),
+        ("NoActiveProbe", PolicyPath, "NoActiveProbe", 1),
+        ("DisablePassivePolling", PolicyPath, "DisablePassivePolling", 1)
+    ];
+
+    /// <summary>Reads the current indicator settings. A null entry means the value does not exist.</summary>
+    public Dictionary<string, int?> CaptureIndicatorValues()
+    {
+        var result = new Dictionary<string, int?>();
+        foreach (var (id, keyPath, valueName, _) in IndicatorValues)
+        {
+            using var key = Registry.LocalMachine.OpenSubKey(keyPath, writable: false);
+            var raw = key?.GetValue(valueName);
+            result[id] = raw is null ? null : Convert.ToInt32(raw);
+        }
+        return result;
+    }
+
+    /// <summary>Makes Windows report "No internet" without touching real connectivity.</summary>
+    public void HideIndicator()
+    {
+        foreach (var (_, keyPath, valueName, hiddenValue) in IndicatorValues)
+        {
+            using var key = Registry.LocalMachine.CreateSubKey(keyPath, writable: true);
+            key.SetValue(valueName, hiddenValue, RegistryValueKind.DWord);
+        }
+    }
+
+    /// <summary>Puts back the values returned earlier by <see cref="CaptureIndicatorValues"/>.</summary>
+    public void RestoreIndicator(IReadOnlyDictionary<string, int?> originals)
+    {
+        foreach (var (id, keyPath, valueName, _) in IndicatorValues)
+        {
+            if (!originals.TryGetValue(id, out var original)) continue;
+            using var key = Registry.LocalMachine.CreateSubKey(keyPath, writable: true);
+            if (original is int value) key.SetValue(valueName, value, RegistryValueKind.DWord);
+            else key.DeleteValue(valueName, throwOnMissingValue: false);
+        }
+    }
+
     public RegistrySnapshot Enable()
     {
         if (!File.Exists(HostsPath)) throw new FileNotFoundException("Windows hosts file was not found.", HostsPath);

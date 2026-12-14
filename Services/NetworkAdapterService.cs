@@ -51,6 +51,17 @@ public sealed class NetworkAdapterService
         if (exitCode != 0) throw new InvalidOperationException("Some network adapters could not be re-enabled. " + stderr.Trim());
     }
 
+    /// <summary>
+    /// Windows only re-evaluates "Internet / No internet" when a network changes, so restart the
+    /// connected physical adapters. Connections drop for a few seconds. Best effort: never throws
+    /// for an adapter that refuses to restart.
+    /// </summary>
+    public void RefreshConnectivityStatus()
+    {
+        const string script = "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { try { Restart-NetAdapter -Name $_.Name -Confirm:$false -ErrorAction Stop } catch { } }";
+        RunPowerShell(script);
+    }
+
     private static string ToPsArray(IEnumerable<Guid> ids) => string.Join(",", ids.Select(id => "'" + id.ToString("D") + "'"));
 
     private static (int ExitCode, string Stdout, string Stderr) RunPowerShell(string script)

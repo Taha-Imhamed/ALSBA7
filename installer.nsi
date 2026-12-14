@@ -66,7 +66,7 @@ Section "Install NetStealth" SEC_INSTALL
 SectionEnd
 
 Function un.onInit
-  MessageBox MB_YESNO|MB_ICONEXCLAMATION "Before uninstalling, restore the network in NetStealth if Offline Mode was ever enabled. Click YES only if you have already used 'Get everything back to normal'. Click NO to open NetStealth and cancel this uninstall so you can restore first." IDYES un_ready
+  MessageBox MB_YESNO|MB_ICONEXCLAMATION "Before uninstalling, restore the network in NetStealth if you ever hid the network status or blocked an app. Click YES only if you have already used 'Get everything back to normal'. Click NO to open NetStealth and cancel this uninstall so you can restore first." IDYES un_ready
   Exec '"$INSTDIR\NetStealth.exe"'
   Abort
   un_ready:
