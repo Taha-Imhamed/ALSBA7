@@ -53,9 +53,8 @@ public sealed class NetworkAdapterService
 
     /// <summary>
     /// Asks Windows to re-evaluate "Internet / No internet" without touching the connection:
-    /// adapters are never restarted or disabled. Windows only re-checks on a network change, so this
-    /// nudges it with a throwaway route, then by restarting the network status services, checking
-    /// after each step. Returns true once Windows reports the wanted state, false if it has not
+    /// adapters are never restarted or disabled. It refreshes Group Policy, then nudges with a
+    /// throwaway route, then restarts the network status services, checking after each step. Returns true once Windows reports the wanted state, false if it has not
     /// refreshed yet (it will on the next reconnect or reboot).
     /// </summary>
     public bool RefreshConnectivityStatus(bool expectInternet)
@@ -64,7 +63,11 @@ public sealed class NetworkAdapterService
             "$want=$" + (expectInternet ? "true" : "false") + "; " +
             "function Test-Internet { @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' }).Count -gt 0 }; " +
             "function Wait-State($sec){ for($i=0;$i -lt $sec;$i++){ if((Test-Internet) -eq $want){ return $true }; Start-Sleep -Seconds 1 }; return $false }; " +
-            "if(Wait-State 3){ 'OK'; exit 0 }; " +
+            "if(Wait-State 2){ 'OK'; exit 0 }; " +
+            // Windows re-reads the connectivity-indicator settings when Group Policy is refreshed.
+            // This is the trigger that was observed to work; the later steps are fallbacks.
+            "try { & gpupdate.exe /target:computer /force /wait:0 2>&1 | Out-Null } catch { }; " +
+            "if(Wait-State 15){ 'OK'; exit 0 }; " +
             // 192.0.2.0/24 is reserved for documentation, so this route never carries real traffic.
             "$gw=Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1; " +
             "if($gw){ try { New-NetRoute -DestinationPrefix '192.0.2.123/32' -InterfaceIndex $gw.InterfaceIndex -NextHop $gw.NextHop -PolicyStore ActiveStore -ErrorAction Stop | Out-Null; Start-Sleep -Milliseconds 500 } catch { }; " +

@@ -10,6 +10,6 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AssemblyName>NetStealth</AssemblyName>
     <RootNamespace>NetStealth</RootNamespace>
-    <Version>1.2.2</Version>
+    <Version>1.2.3</Version>
   </PropertyGroup>
 </Project>

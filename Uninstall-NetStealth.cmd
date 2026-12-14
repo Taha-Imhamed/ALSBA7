@@ -149,10 +149,8 @@ if (Test-Path -LiteralPath $hostsBackup) { Remove-Item -LiteralPath $hostsBackup
 
 if ($statusRestored) {
     # Ask Windows to re-check "Internet / No internet". The connection itself is not touched.
-    foreach ($name in 'NlaSvc', 'netprofm') {
-        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
-        if ($svc -and $svc.Status -eq 'Running') { try { Restart-Service -Name $name -Force -ErrorAction Stop } catch { } }
-    }
+    # Windows re-reads these settings when Group Policy is refreshed.
+    try { & gpupdate.exe /target:computer /force /wait:0 2>&1 | Out-Null } catch { }
     Write-Step 'Asked Windows to re-check the connection (the icon may take a moment to update)'
 }
 
