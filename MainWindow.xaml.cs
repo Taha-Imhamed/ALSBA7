@@ -89,7 +89,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         NetworkStateText = "WORKING…";
         StatusText = enabled ? "Hiding network status…" : "Restoring network status…";
         string? warning = null;
-        string? info = null;
+        var offerReconnect = false;
         try
         {
             if (enabled)
@@ -121,7 +121,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 // yet, the setting still applies at the next reconnect or reboot.
                 var refreshed = false;
                 try { refreshed = await Task.Run(() => _adapters.RefreshConnectivityStatus(expectInternet: false)); } catch { }
-                if (!refreshed) info = "The setting is applied and your connection was not touched, but Windows has not refreshed its network icon yet.\n\nIt will show “No internet” after the next Wi-Fi reconnect or restart of the PC.";
+                offerReconnect = !refreshed;
             }
             else
             {
@@ -147,7 +147,49 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             UpdateNetworkUi();
         }
         if (warning is not null) MessageBox.Show(this, warning, "Network status", MessageBoxButton.OK, MessageBoxImage.Warning);
-        else if (info is not null) MessageBox.Show(this, info, "Network status", MessageBoxButton.OK, MessageBoxImage.Information);
+        else if (offerReconnect)
+        {
+            var answer = MessageBox.Show(this,
+                "The setting is applied and your connection was not touched, but Windows has not refreshed its network icon yet.\n\nReconnect to the network now so the icon updates? The connection drops for a few seconds.\n\nChoose No to keep the connection as it is; you can use the Reconnect button later.",
+                "Network status", MessageBoxButton.YesNo, MessageBoxImage.Question);
+            if (answer == MessageBoxResult.Yes) await ReconnectAsync();
+        }
+    }
+
+    private async void Reconnect_Click(object sender, RoutedEventArgs e) => await ReconnectAsync();
+
+    // Drops and re-joins the current network so Windows re-evaluates its status immediately.
+    private async Task ReconnectAsync()
+    {
+        if (_networkBusy) return;
+        _networkBusy = true;
+        NetworkToggle.IsEnabled = false;
+        ReconnectButton.IsEnabled = false;
+        NetworkStateText = "WORKING…";
+        StatusText = "Reconnecting…";
+        var hidden = HideNetworkEnabled;
+        string? message = null;
+        var icon = MessageBoxImage.Warning;
+        try
+        {
+            var result = await Task.Run(() => _adapters.Reconnect(expectInternet: !hidden));
+            message = result switch
+            {
+                NetworkAdapterService.ReconnectResult.NoAdapter => "No connected Wi-Fi or Ethernet adapter was found, so there was nothing to reconnect.",
+                NetworkAdapterService.ReconnectResult.LinkNotRestored => "The network did not come back within 30 seconds. Reconnect from the Windows Wi-Fi menu.",
+                NetworkAdapterService.ReconnectResult.StatusPending when hidden => "Reconnected, but Windows still reports internet access. On this Windows version the icon may only change after a restart of the PC.",
+                _ => null
+            };
+        }
+        catch (Exception ex) { message = ex.Message; icon = MessageBoxImage.Error; }
+        finally
+        {
+            _networkBusy = false;
+            NetworkToggle.IsEnabled = true;
+            ReconnectButton.IsEnabled = true;
+            UpdateNetworkUi();
+        }
+        if (message is not null) MessageBox.Show(this, message, "Reconnect", MessageBoxButton.OK, icon);
     }
 
     // Puts Windows back to its original state. Also undoes the real offline lock (global firewall rules,

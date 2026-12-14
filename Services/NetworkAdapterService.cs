@@ -76,6 +76,43 @@ public sealed class NetworkAdapterService
         return stdout.Contains("OK", StringComparison.Ordinal);
     }
 
+    public enum ReconnectResult { Ok, StatusPending, NoAdapter, LinkNotRestored }
+
+    /// <summary>
+    /// Drops and re-establishes the current connection so Windows re-evaluates its network status
+    /// straight away. Wi-Fi is disconnected and reconnected to the same saved profile (explicitly,
+    /// because networks without auto-connect would otherwise stay down); wired adapters are
+    /// restarted. The connection is down for a few seconds.
+    /// </summary>
+    public ReconnectResult Reconnect(bool expectInternet)
+    {
+        var script =
+            "$want=$" + (expectInternet ? "true" : "false") + "; " +
+            "$up=@(Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' }); " +
+            "if($up.Count -eq 0){ 'NOADAPTER'; exit 0 }; " +
+            "$wlan=@(netsh wlan show interfaces 2>$null); " +
+            "foreach($a in $up){ " +
+            "  $isWifi=($a.NdisPhysicalMedium -eq 9 -or [string]$a.PhysicalMediaType -match '802\\.11'); $p=$null; " +
+            "  if($isWifi){ $cur=$null; foreach($line in $wlan){ if($line -match '^\\s*Name\\s*:\\s*(.+?)\\s*$'){ $cur=$Matches[1] } elseif($cur -eq $a.Name -and $line -match '^\\s*Profile\\s*:\\s*(.+?)\\s*$'){ $p=$Matches[1]; break } }; " +
+            "    if(-not $p){ $p=(Get-NetConnectionProfile -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue | Select-Object -First 1).Name } }; " +
+            "  if($isWifi -and $p){ netsh wlan disconnect ('interface=' + $a.Name) | Out-Null; Start-Sleep -Seconds 2; netsh wlan connect ('name=' + $p) ('interface=' + $a.Name) | Out-Null } " +
+            "  else { try { Restart-NetAdapter -Name $a.Name -Confirm:$false -ErrorAction Stop } catch { } } }; " +
+            // Wait until every adapter is up again and has an IPv4 address.
+            "$linked=$false; for($i=0;$i -lt 30;$i++){ Start-Sleep -Seconds 1; $ok=$true; " +
+            "  foreach($a in $up){ $n=Get-NetAdapter -Name $a.Name -ErrorAction SilentlyContinue; " +
+            "    if(-not $n -or $n.Status -ne 'Up' -or -not (Get-NetIPAddress -InterfaceIndex $n.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.IPAddress -notlike '169.254.*' })){ $ok=$false } }; " +
+            "  if($ok){ $linked=$true; break } }; " +
+            "if(-not $linked){ 'NOLINK'; exit 0 }; " +
+            "for($i=0;$i -lt 15;$i++){ $has=@(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' }).Count -gt 0; if($has -eq $want){ 'OK'; exit 0 }; Start-Sleep -Seconds 1 }; " +
+            "'PENDING'";
+        var (_, stdout, stderr) = RunPowerShell(script);
+        if (stdout.Contains("NOADAPTER", StringComparison.Ordinal)) return ReconnectResult.NoAdapter;
+        if (stdout.Contains("NOLINK", StringComparison.Ordinal)) return ReconnectResult.LinkNotRestored;
+        if (stdout.Contains("OK", StringComparison.Ordinal)) return ReconnectResult.Ok;
+        if (stdout.Contains("PENDING", StringComparison.Ordinal)) return ReconnectResult.StatusPending;
+        throw new InvalidOperationException("Reconnect failed. " + stderr.Trim());
+    }
+
     private static string ToPsArray(IEnumerable<Guid> ids) => string.Join(",", ids.Select(id => "'" + id.ToString("D") + "'"));
 
     private static (int ExitCode, string Stdout, string Stderr) RunPowerShell(string script)
