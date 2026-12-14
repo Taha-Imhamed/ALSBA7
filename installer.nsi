@@ -4,11 +4,20 @@ Unicode true
 
 !define APP_NAME "NetStealth"
 !define APP_VERSION "1.1.1"
-!define APP_PUBLISH "bin/Release/net8.0-windows/win-x64/publish"
+; makensis on Windows needs backslashes in File paths; cross-builds on Linux need forward slashes.
+!ifdef NSIS_WIN32_MAKENSIS
+  !define APP_PUBLISH "bin\Release\net8.0-windows\win-x64\publish"
+  !define APP_OUTFILE "dist\NetStealth-Setup-x64.exe"
+  !define SEP "\"
+!else
+  !define APP_PUBLISH "bin/Release/net8.0-windows/win-x64/publish"
+  !define APP_OUTFILE "dist/NetStealth-Setup-x64.exe"
+  !define SEP "/"
+!endif
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetStealth"
 
 Name "${APP_NAME} ${APP_VERSION}"
-OutFile "dist/NetStealth-Setup-x64.exe"
+OutFile "${APP_OUTFILE}"
 InstallDir "$PROGRAMFILES64\${APP_NAME}"
 RequestExecutionLevel admin
 ShowInstDetails show
@@ -32,12 +41,12 @@ Section "Install NetStealth" SEC_INSTALL
   SetRegView 64
   SetShellVarContext all
   SetOutPath "$INSTDIR"
-  File "${APP_PUBLISH}/NetStealth.exe"
-  File "${APP_PUBLISH}/D3DCompiler_47_cor3.dll"
-  File "${APP_PUBLISH}/PresentationNative_cor3.dll"
-  File "${APP_PUBLISH}/PenImc_cor3.dll"
-  File "${APP_PUBLISH}/vcruntime140_cor3.dll"
-  File "${APP_PUBLISH}/wpfgfx_cor3.dll"
+  File "${APP_PUBLISH}${SEP}NetStealth.exe"
+  File "${APP_PUBLISH}${SEP}D3DCompiler_47_cor3.dll"
+  File "${APP_PUBLISH}${SEP}PresentationNative_cor3.dll"
+  File "${APP_PUBLISH}${SEP}PenImc_cor3.dll"
+  File "${APP_PUBLISH}${SEP}vcruntime140_cor3.dll"
+  File "${APP_PUBLISH}${SEP}wpfgfx_cor3.dll"
   File "README.md"
 
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"

@@ -27,8 +27,16 @@ jobs:
           $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
           if (-not (Test-Path $makensis)) { choco install nsis -y --no-progress }
           New-Item -ItemType Directory -Force dist | Out-Null
-          & $makensis installer.nsi
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path $makensis)) { Write-Output "::error::makensis.exe not found after install"; exit 1 }
+          Get-ChildItem bin\Release\net8.0-windows\win-x64\publish | Select-Object Name, Length
+          $log = & $makensis installer.nsi 2>&1
+          $code = $LASTEXITCODE
+          $log
+          if ($code -ne 0) {
+            $tail = ($log | Select-Object -Last 12) -join '%0A'
+            Write-Output "::error::makensis failed ($code)%0A$tail"
+            exit $code
+          }
 
       - name: Create release
         uses: softprops/action-gh-release@v2
