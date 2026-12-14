@@ -10,6 +10,10 @@ NetStealth is a Windows 10/11 administrator desktop control panel built with .NE
 
 Requires Windows 10 or 11, 64-bit. Before uninstalling, switch **Hide network status** off or use **Get everything back to normal**.
 
+## Uninstall
+
+Download and double-click `Uninstall-NetStealth.cmd`, then approve the administrator prompt. It checks whether NetStealth is on the PC, lists what it found, and after you answer **Y** it restores the network settings NetStealth changed, removes NetStealth firewall rules, and deletes the app, its shortcuts and its settings.
+
 ## Build on Windows
 
 Install the .NET 8 SDK, open PowerShell in this folder, then run:
