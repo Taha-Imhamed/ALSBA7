@@ -89,6 +89,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
         NetworkStateText = "WORKING…";
         StatusText = enabled ? "Hiding network status…" : "Restoring network status…";
         string? warning = null;
+        string? info = null;
         try
         {
             if (enabled)
@@ -104,11 +105,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                 _store.Save(_settings);
                 try
                 {
-                    await Task.Run(() =>
-                    {
-                        _network.HideIndicator();
-                        _adapters.RefreshConnectivityStatus();
-                    });
+                    await Task.Run(_network.HideIndicator);
                 }
                 catch
                 {
@@ -120,6 +117,11 @@ public partial class MainWindow : Window, INotifyPropertyChanged
                     _store.Save(_settings);
                     throw;
                 }
+                // The refresh never touches the connection. If Windows has not updated its icon
+                // yet, the setting still applies at the next reconnect or reboot.
+                var refreshed = false;
+                try { refreshed = await Task.Run(() => _adapters.RefreshConnectivityStatus(expectInternet: false)); } catch { }
+                if (!refreshed) info = "The setting is applied and your connection was not touched, but Windows has not refreshed its network icon yet.\n\nIt will show “No internet” after the next Wi-Fi reconnect or restart of the PC.";
             }
             else
             {
@@ -145,6 +147,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             UpdateNetworkUi();
         }
         if (warning is not null) MessageBox.Show(this, warning, "Network status", MessageBoxButton.OK, MessageBoxImage.Warning);
+        else if (info is not null) MessageBox.Show(this, info, "Network status", MessageBoxButton.OK, MessageBoxImage.Information);
     }
 
     // Puts Windows back to its original state. Also undoes the real offline lock (global firewall rules,
@@ -165,7 +168,8 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             if (indicatorCaptured)
             {
                 try { _network.RestoreIndicator(indicatorOriginals); } catch (Exception ex) { problems.Add(ex.Message); }
-                try { _adapters.RefreshConnectivityStatus(); } catch (Exception ex) { problems.Add(ex.Message); }
+                // Best effort: with the checks back on, Windows also corrects the icon by itself.
+                try { _adapters.RefreshConnectivityStatus(expectInternet: true); } catch { }
             }
             return (restored, problems);
         });
@@ -205,7 +209,7 @@ public partial class MainWindow : Window, INotifyPropertyChanged
             await Task.Run(() =>
             {
                 _network.HideIndicator();
-                if (migrating) _adapters.RefreshConnectivityStatus();
+                if (migrating) { try { _adapters.RefreshConnectivityStatus(expectInternet: false); } catch { } }
             });
         }
         catch (Exception ex)

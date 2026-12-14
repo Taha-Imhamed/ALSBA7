@@ -148,11 +148,12 @@ if (Test-Path -LiteralPath $hostsPath) {
 if (Test-Path -LiteralPath $hostsBackup) { Remove-Item -LiteralPath $hostsBackup -Force -ErrorAction SilentlyContinue }
 
 if ($statusRestored) {
-    # Windows re-checks "Internet / No internet" only when a network changes.
-    Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | ForEach-Object {
-        try { Restart-NetAdapter -Name $_.Name -Confirm:$false -ErrorAction Stop } catch { }
+    # Ask Windows to re-check "Internet / No internet". The connection itself is not touched.
+    foreach ($name in 'NlaSvc', 'netprofm') {
+        $svc = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if ($svc -and $svc.Status -eq 'Running') { try { Restart-Service -Name $name -Force -ErrorAction Stop } catch { } }
     }
-    Write-Step 'Restarted network adapters so Windows re-checks the connection'
+    Write-Step 'Asked Windows to re-check the connection (the icon may take a moment to update)'
 }
 
 # ---- 4. Delete the app ---------------------------------------------------------------------

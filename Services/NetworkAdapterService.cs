@@ -52,14 +52,28 @@ public sealed class NetworkAdapterService
     }
 
     /// <summary>
-    /// Windows only re-evaluates "Internet / No internet" when a network changes, so restart the
-    /// connected physical adapters. Connections drop for a few seconds. Best effort: never throws
-    /// for an adapter that refuses to restart.
+    /// Asks Windows to re-evaluate "Internet / No internet" without touching the connection:
+    /// adapters are never restarted or disabled. Windows only re-checks on a network change, so this
+    /// nudges it with a throwaway route, then by restarting the network status services, checking
+    /// after each step. Returns true once Windows reports the wanted state, false if it has not
+    /// refreshed yet (it will on the next reconnect or reboot).
     /// </summary>
-    public void RefreshConnectivityStatus()
+    public bool RefreshConnectivityStatus(bool expectInternet)
     {
-        const string script = "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | ForEach-Object { try { Restart-NetAdapter -Name $_.Name -Confirm:$false -ErrorAction Stop } catch { } }";
-        RunPowerShell(script);
+        var script =
+            "$want=$" + (expectInternet ? "true" : "false") + "; " +
+            "function Test-Internet { @(Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.IPv4Connectivity -eq 'Internet' -or $_.IPv6Connectivity -eq 'Internet' }).Count -gt 0 }; " +
+            "function Wait-State($sec){ for($i=0;$i -lt $sec;$i++){ if((Test-Internet) -eq $want){ return $true }; Start-Sleep -Seconds 1 }; return $false }; " +
+            "if(Wait-State 3){ 'OK'; exit 0 }; " +
+            // 192.0.2.0/24 is reserved for documentation, so this route never carries real traffic.
+            "$gw=Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1; " +
+            "if($gw){ try { New-NetRoute -DestinationPrefix '192.0.2.123/32' -InterfaceIndex $gw.InterfaceIndex -NextHop $gw.NextHop -PolicyStore ActiveStore -ErrorAction Stop | Out-Null; Start-Sleep -Milliseconds 500 } catch { }; " +
+            "Remove-NetRoute -DestinationPrefix '192.0.2.123/32' -InterfaceIndex $gw.InterfaceIndex -Confirm:$false -ErrorAction SilentlyContinue }; " +
+            "if(Wait-State 5){ 'OK'; exit 0 }; " +
+            "foreach($s in 'NlaSvc','netprofm'){ $svc=Get-Service -Name $s -ErrorAction SilentlyContinue; if($svc -and $svc.Status -eq 'Running'){ try { Restart-Service -Name $s -Force -ErrorAction Stop } catch { } } }; " +
+            "if(Wait-State 10){ 'OK'; exit 0 }; 'PENDING'";
+        var (_, stdout, _) = RunPowerShell(script);
+        return stdout.Contains("OK", StringComparison.Ordinal);
     }
 
     private static string ToPsArray(IEnumerable<Guid> ids) => string.Join(",", ids.Select(id => "'" + id.ToString("D") + "'"));

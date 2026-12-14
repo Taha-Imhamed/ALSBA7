@@ -29,9 +29,9 @@ The publish folder is `bin\Release\net8.0-windows\win-x64\publish\`. It contains
 ## Hide network status behavior
 
 - The switch turns off the Windows connectivity checks (NCSI): it sets `EnableActiveProbing=0` under `HKLM\SYSTEM\CurrentControlSet\Services\NlaSvc\Parameters\Internet`, and `NoActiveProbe=1` and `DisablePassivePolling=1` under `HKLM\SOFTWARE\Policies\Microsoft\Windows\NetworkConnectivityStatusIndicator`. Windows then reports "No internet" although nothing is blocked.
-- Windows only re-checks the status when a network changes, so the switch restarts the connected physical adapters. Connections drop for a few seconds each time the switch is flipped.
+- The connection itself is never touched: no adapter is disabled or restarted. Windows only re-checks the status when a network changes, so the switch nudges it (a throwaway route, then a restart of the Windows network status services). If the icon still has not changed, it will after the next Wi-Fi reconnect or reboot, and the app says so.
 - Apps that ask Windows whether the PC is online (Microsoft Store, Outlook, Teams, Spotify and similar) may behave as if offline while the switch is on. Browsers and most other apps work normally.
-- Switching off restores the three original registry values and restarts the adapters again. App-specific rules and allowed domains are not cleared by the main switch.
+- Switching off restores the three original registry values and asks Windows to re-check. App-specific rules and allowed domains are not cleared by the main switch.
 - **Get everything back to normal** asks for Yes/No confirmation, then restores the network status, removes NetStealth app firewall rules, stops the local proxy and deletes the config file. It also undoes changes left by older builds (global firewall block rules, disabled adapters, a saved hosts file backup; restoring that backup discards hosts edits made after it). Unrelated firewall rules are left alone.
 - State is persisted at `%APPDATA%\NetStealth\config.json`. Quitting with the switch on leaves the status hidden; reopen NetStealth to switch it off.
 
@@ -46,7 +46,7 @@ The publish folder is `bin\Release\net8.0-windows\win-x64\publish\`. It contains
 ## Important safety notes
 
 1. The UAC administrator manifest is required for registry and firewall management.
-2. Flipping the main switch restarts network adapters. Avoid doing it during a download, a call, or a Remote Desktop session.
+2. The main switch changes only what Windows reports. It does not block, disable or restart any network adapter.
 3. If Windows Firewall is disabled by policy or a third-party security suite controls filtering, per-app block rules may have no effect.
 4. Domain exceptions remain separate: standard firewall rules cannot filter by DNS hostname. Exceptions work only for requests deliberately sent through the local proxy; they are not transparent for arbitrary apps. Restart a target app if an already-established session appears to persist.
 
